@@ -1,212 +1,108 @@
 import "./online.css";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase.js";
-import {
-  Home, CheckSquare, CalendarDays, Package, Users, ShoppingBasket,
-  Plus, Check, Trash2, LogOut, ShieldCheck, UserRound, RefreshCw
-} from "lucide-react";
+import { Home, CheckSquare, CalendarDays, Package, Users, ShoppingBasket, Plus, Check, Trash2, LogOut, ShieldCheck, UserRound, RefreshCw, Pencil, X, Mail, Settings, Save } from "lucide-react";
 
-const nav = [
-  ["home","Home",Home],["tasks","Tasks",CheckSquare],
-  ["meals","Meals",CalendarDays],["shopping","Shopping",ShoppingBasket],
-  ["stock","Stock",Package],["family","Family",Users]
-];
+const nav = [["home","Home",Home],["tasks","Tasks",CheckSquare],["meals","Meals",CalendarDays],["shopping","Shopping",ShoppingBasket],["stock","Stock",Package],["family","Family",Users]];
+const emptyRows = () => ({tasks:[],shopping_items:[],stock_items:[],meals:[]});
+const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const prettyDate = (s) => s ? new Date(`${s}T12:00:00`).toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short"}) : "Unscheduled";
 
 export default function App() {
-  const [session,setSession] = useState(null);
-  const [loading,setLoading] = useState(true);
-  const [email,setEmail] = useState("");
-  const [password,setPassword] = useState("");
-  const [name,setName] = useState("");
-  const [authMode,setAuthMode] = useState("login");
-  const [message,setMessage] = useState("");
-  const [household,setHousehold] = useState(null);
-  const [membership,setMembership] = useState(null);
-  const [members,setMembers] = useState([]);
-  const [page,setPage] = useState("home");
-  const [rows,setRows] = useState({tasks:[],shopping_items:[],stock_items:[],meals:[]});
-  const [draft,setDraft] = useState("");
-  const [householdDraft,setHouseholdDraft] = useState("");
-  const [busy,setBusy] = useState(false);
+  const [session,setSession] = useState(null), [loading,setLoading] = useState(true);
+  const [email,setEmail] = useState(""), [password,setPassword] = useState(""), [name,setName] = useState(""), [authMode,setAuthMode] = useState("login");
+  const [message,setMessage] = useState(""), [busy,setBusy] = useState(false);
+  const [household,setHousehold] = useState(null), [membership,setMembership] = useState(null), [members,setMembers] = useState([]), [invitations,setInvitations] = useState([]);
+  const [page,setPage] = useState("home"), [rows,setRows] = useState(emptyRows());
+  const [draft,setDraft] = useState(""), [householdDraft,setHouseholdDraft] = useState("");
+  const [inviteEmail,setInviteEmail] = useState(""), [inviteBusy,setInviteBusy] = useState(false);
+  const [mealDate,setMealDate] = useState(dateKey(new Date())), [mealName,setMealName] = useState(""), [mealNotes,setMealNotes] = useState(""), [editingMeal,setEditingMeal] = useState(null);
+  const [modal,setModal] = useState(""), [profileDraft,setProfileDraft] = useState("");
+  const [editItem,setEditItem] = useState(null), [editText,setEditText] = useState("");
 
   useEffect(() => {
-    supabase.auth.getSession().then(({data}) => {
-      setSession(data.session);
-      setLoading(false);
-    });
-    const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,next) => {
-      setSession(next);
-    });
+    supabase.auth.getSession().then(({data}) => { setSession(data.session); setLoading(false); });
+    const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,next) => setSession(next));
     return () => subscription.unsubscribe();
   },[]);
 
+  useEffect(() => { if (session) loadHousehold(); else { setHousehold(null); setMembership(null); setMembers([]); setInvitations([]); setRows(emptyRows()); } },[session]);
+
   useEffect(() => {
-    if (!session) {
-      setHousehold(null); setMembership(null); setMembers([]);
-      setRows({tasks:[],shopping_items:[],stock_items:[],meals:[]});
-      return;
-    }
-    loadHousehold();
-  },[session]);
+    if (!session) return;
+    const params = new URLSearchParams(window.location.search);
+    const invitationId = params.get("invite_id");
+    const token = params.get("token");
+    if (!invitationId || !token) return;
+    let cancelled = false;
+    (async () => {
+      setBusy(true); setMessage("Accepting your household invitation…");
+      const {error} = await supabase.rpc("accept_household_invitation", {invitation_id: invitationId, invitation_token: token});
+      if (cancelled) return;
+      params.delete("invite_id"); params.delete("token");
+      const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : "") + window.location.hash;
+      window.history.replaceState({}, "", cleanUrl);
+      if (error) setMessage(error.message);
+      else setMessage("Invitation accepted. Welcome to your household!");
+      await loadHousehold();
+      setBusy(false);
+    })();
+    return () => { cancelled = true; };
+  },[session?.user?.id]);
 
   async function loadHousehold() {
+    if (!session?.user?.id) return;
     setBusy(true); setMessage("");
-    const {data: memberships,error} = await supabase
-      .from("household_members")
-      .select("id, household_id, role, display_name, households(id,name,owner_id)")
-      .eq("user_id",session.user.id);
+    const {data,error} = await supabase.from("household_members").select("id,household_id,role,display_name,households(id,name,owner_id)").eq("user_id",session.user.id);
     if (error) { setMessage(error.message); setBusy(false); return; }
-    if (!memberships?.length) { setMembership(null); setHousehold(null); setBusy(false); return; }
-    const m = memberships[0];
-    setMembership(m); setHousehold(m.households);
-    await loadMembers(m.household_id);
-    await loadData(m.household_id);
+    if (!data?.length) { setMembership(null); setHousehold(null); setBusy(false); return; }
+    const m=data[0]; setMembership(m); setHousehold(m.households); setHouseholdDraft(m.households?.name || "");
+    await Promise.all([loadMembers(m.household_id),loadData(m.household_id),loadInvitations(m.household_id)]);
     setBusy(false);
   }
-
-  async function loadMembers(householdId) {
-    const {data,error} = await supabase.from("household_members")
-      .select("id,user_id,role,display_name,joined_at")
-      .eq("household_id",householdId);
-    if (error) setMessage(error.message); else setMembers(data || []);
+  async function loadMembers(id) { const {data,error}=await supabase.from("household_members").select("id,user_id,role,display_name,joined_at").eq("household_id",id); if(error)setMessage(error.message); else setMembers(data||[]); }
+  async function loadInvitations(id) { const {data,error}=await supabase.from("household_invitations").select("id,email,role,status,expires_at,created_at").eq("household_id",id).order("created_at",{ascending:false}); if(error){ if(!/permission|policy|not exist/i.test(error.message))setMessage(error.message); } else setInvitations(data||[]); }
+  async function loadData(id) {
+    const names=["tasks","shopping_items","stock_items","meals"];
+    const results=await Promise.all(names.map(table=>supabase.from(table).select("*").eq("household_id",id).order(table==="meals"?"meal_date":"created_at",{ascending:table==="meals"})));
+    const next={}; results.forEach((r,i)=>{next[names[i]]=r.data||[];if(r.error)setMessage(r.error.message);}); setRows(next);
   }
+  useEffect(()=>{ if(!household?.id)return; const tables=["tasks","shopping_items","stock_items","meals","household_members","household_invitations"]; let channel=supabase.channel("homehub-"+household.id); tables.forEach(table=>channel=channel.on("postgres_changes",{event:"*",schema:"public",table,filter:`household_id=eq.${household.id}`},()=>{loadData(household.id);loadMembers(household.id);loadInvitations(household.id);})); channel.subscribe(); return()=>{supabase.removeChannel(channel);}; },[household?.id]);
 
-  async function loadData(householdId) {
-    const names = ["tasks","shopping_items","stock_items","meals"];
-    const results = await Promise.all(names.map(table =>
-      supabase.from(table).select("*").eq("household_id",householdId)
-    ));
-    const next = {};
-    results.forEach((r,i) => { next[names[i]] = r.data || []; if (r.error) setMessage(r.error.message); });
-    setRows(next);
-  }
+  async function signInOrUp(e) { e.preventDefault();setBusy(true);setMessage("");const result=authMode==="login"?await supabase.auth.signInWithPassword({email,password}):await supabase.auth.signUp({email,password,options:{data:{display_name:name||email.split("@")[0]}}});setBusy(false);if(result.error)setMessage(result.error.message);else if(authMode==="signup"&&!result.data.session)setMessage("Account created. Check your email to confirm, then sign in."); }
+  async function createHousehold(){if(!householdDraft.trim())return;setBusy(true);setMessage("");const {data:h,error}=await supabase.from("households").insert({name:householdDraft.trim(),owner_id:session.user.id}).select().single();if(error){setMessage(error.message);setBusy(false);return;}const display=session.user.user_metadata?.display_name||session.user.email.split("@")[0];const {error:e}=await supabase.from("household_members").insert({household_id:h.id,user_id:session.user.id,role:"admin",display_name:display});if(e)setMessage(e.message);else await loadHousehold();setBusy(false);}
+  async function addItem(){if(!draft.trim()||!household)return;const table=page==="tasks"?"tasks":page==="shopping"?"shopping_items":"stock_items";const payload={household_id:household.id};if(table==="tasks")Object.assign(payload,{title:draft.trim(),created_by:session.user.id});if(table==="shopping_items")Object.assign(payload,{name:draft.trim(),created_by:session.user.id});if(table==="stock_items")Object.assign(payload,{name:draft.trim(),quantity:1,unit:"items",area:"Other",low_stock_at:1});const {error}=await supabase.from(table).insert(payload);if(error)setMessage(error.message);else{setDraft("");await loadData(household.id);}}
+  async function updateRow(table,id,patch){const {error}=await supabase.from(table).update(patch).eq("id",id);if(error)setMessage(error.message);else await loadData(household.id);}
+  async function deleteRow(table,id){if(!confirm("Delete this item?"))return;const {error}=await supabase.from(table).delete().eq("id",id);if(error)setMessage(error.message);else await loadData(household.id);}
+  async function saveEdit(){if(!editItem||!editText.trim())return;const {table,id,field}=editItem;await updateRow(table,id,{[field]:editText.trim()});setEditItem(null);setEditText("");}
+  async function saveMeal(e){e.preventDefault();if(!mealDate||!mealName.trim())return;const payload={household_id:household.id,meal_date:mealDate,meal_name:mealName.trim(),notes:mealNotes.trim()};const query=editingMeal?supabase.from("meals").update({meal_name:payload.meal_name,notes:payload.notes}).eq("id",editingMeal):supabase.from("meals").upsert(payload,{onConflict:"household_id,meal_date"});const {error}=await query;if(error)setMessage(error.message);else{setMealName("");setMealNotes("");setEditingMeal(null);await loadData(household.id);}}
+  function editMeal(meal){setEditingMeal(meal.id);setMealDate(meal.meal_date);setMealName(meal.meal_name||"");setMealNotes(meal.notes||"");}
+  async function sendInvitation(e){e.preventDefault();const target=inviteEmail.trim().toLowerCase();if(!target||!household?.id)return;setInviteBusy(true);setMessage("");const {data,error}=await supabase.functions.invoke("smooth-processor",{body:{household_id:household.id,email:target}});setInviteBusy(false);if(error){setMessage(error.message||"Invitation could not be sent.");return;}if(data?.error){setMessage(data.error);return;}setInviteEmail("");setMessage(data?.message||"Invitation email sent.");await loadInvitations(household.id);}
+  async function revokeInvitation(inv){if(!confirm(`Revoke the invitation sent to ${inv.email}?`))return;const {error}=await supabase.from("household_invitations").update({status:"revoked"}).eq("id",inv.id);if(error)setMessage(error.message);else await loadInvitations(household.id);}
+  async function changeRole(member,role){if(membership?.role!=="admin"||member.user_id===session.user.id)return;const {error}=await supabase.from("household_members").update({role}).eq("id",member.id);if(error)setMessage(error.message);else loadMembers(household.id);}
+  async function removeMember(member){if(membership?.role!=="admin"||member.user_id===session.user.id)return;if(!confirm(`Remove ${member.display_name} from the household?`))return;const {error}=await supabase.from("household_members").delete().eq("id",member.id);if(error)setMessage(error.message);else loadMembers(household.id);}
+  async function saveHousehold(){const value=householdDraft.trim();if(!value)return;const {error}=await supabase.from("households").update({name:value}).eq("id",household.id);if(error)setMessage(error.message);else{setHousehold({...household,name:value});setMessage("Household name saved.");setModal("");}}
+  async function saveProfile(){const value=profileDraft.trim();if(!value)return;const {error}=await supabase.auth.updateUser({data:{display_name:value}});if(error)setMessage(error.message);else{setMessage("Profile name saved.");setModal("");await loadMembers(household.id);}}
 
-  useEffect(() => {
-    if (!household?.id) return;
-    const channel = supabase.channel("homehub-"+household.id)
-      .on("postgres_changes",{event:"*",schema:"public",table:"tasks",filter:`household_id=eq.${household.id}`},()=>loadData(household.id))
-      .on("postgres_changes",{event:"*",schema:"public",table:"shopping_items",filter:`household_id=eq.${household.id}`},()=>loadData(household.id))
-      .on("postgres_changes",{event:"*",schema:"public",table:"stock_items",filter:`household_id=eq.${household.id}`},()=>loadData(household.id))
-      .on("postgres_changes",{event:"*",schema:"public",table:"meals",filter:`household_id=eq.${household.id}`},()=>loadData(household.id))
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  },[household?.id]);
+  const display=session?.user?.user_metadata?.display_name||session?.user?.email||"";
+  const pendingInvites=useMemo(()=>invitations.filter(x=>x.status==="pending"&&new Date(x.expires_at)>new Date()),[invitations]);
+  const tasksDue=rows.tasks.filter(x=>!x.is_done);
+  if(loading)return <div className="auth-screen"><div className="auth-card">Loading HomeHub…</div></div>;
+  if(!session)return <div className="auth-screen"><form className="auth-card" onSubmit={signInOrUp}><div className="auth-logo"><Home size={25}/></div><h1>HomeHub</h1><p>Your household, connected.</p><div className="auth-tabs"><button type="button" className={authMode==="login"?"selected":""} onClick={()=>setAuthMode("login")}>Sign in</button><button type="button" className={authMode==="signup"?"selected":""} onClick={()=>setAuthMode("signup")}>Create account</button></div>{authMode==="signup"&&<label>Your name<input value={name} onChange={e=>setName(e.target.value)} placeholder="Your name"/></label>}<label>Email address<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label><label>Password<input type="password" required minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label><button className="primary full" disabled={busy}>{busy?"Please wait…":authMode==="login"?"Sign in":"Create account"}</button>{message&&<p className="feedback">{message}</p>}<small className="fine-print">Your account is secured by Supabase authentication.</small></form></div>;
+  if(!household||!membership)return <div className="auth-screen"><div className="auth-card"><div className="auth-logo"><Home size={25}/></div><h1>Welcome to HomeHub</h1><p>Create your household to start sharing.</p><label>Household name<input value={householdDraft} onChange={e=>setHouseholdDraft(e.target.value)} placeholder="e.g. The Smith Family"/></label><button className="primary full" disabled={busy||!householdDraft.trim()} onClick={createHousehold}>{busy?"Creating…":"Create household"}</button><button className="link-button" onClick={()=>supabase.auth.signOut()}><LogOut size={15}/> Sign out</button>{message&&<p className="feedback">{message}</p>}</div></div>;
 
-  async function signInOrUp(e) {
-    e.preventDefault(); setBusy(true); setMessage("");
-    const result = authMode === "login"
-      ? await supabase.auth.signInWithPassword({email,password})
-      : await supabase.auth.signUp({email,password,options:{data:{display_name:name || email.split("@")[0]}}});
-    setBusy(false);
-    if (result.error) setMessage(result.error.message);
-    else if (authMode === "signup" && !result.data.session) setMessage("Account created. Check your email to confirm, then sign in.");
-    else setMessage("");
-  }
-
-  async function createHousehold() {
-    if (!householdDraft.trim()) return;
-    setBusy(true); setMessage("");
-    const {data: h,error} = await supabase.from("households")
-      .insert({name:householdDraft.trim(),owner_id:session.user.id})
-      .select().single();
-    if (error) { setMessage(error.message); setBusy(false); return; }
-    const display = session.user.user_metadata?.display_name || session.user.email.split("@")[0];
-    const {error:memberError} = await supabase.from("household_members")
-      .insert({household_id:h.id,user_id:session.user.id,role:"admin",display_name:display});
-    if (memberError) setMessage(memberError.message);
-    else await loadHousehold();
-    setBusy(false);
-  }
-
-  async function addItem() {
-    if (!draft.trim() || !household) return;
-    const table = page === "tasks" ? "tasks" : page === "shopping" ? "shopping_items" : page === "stock" ? "stock_items" : null;
-    if (!table) return;
-    const payload = {household_id:household.id};
-    if (table === "tasks") Object.assign(payload,{title:draft.trim(),created_by:session.user.id});
-    if (table === "shopping_items") Object.assign(payload,{name:draft.trim(),created_by:session.user.id});
-    if (table === "stock_items") Object.assign(payload,{name:draft.trim(),quantity:1,unit:"items",area:"Other"});
-    const {error} = await supabase.from(table).insert(payload);
-    if (error) setMessage(error.message);
-    else { setDraft(""); await loadData(household.id); }
-  }
-
-  async function updateRow(table,id,patch) {
-    const {error} = await supabase.from(table).update(patch).eq("id",id);
-    if (error) setMessage(error.message);
-    else await loadData(household.id);
-  }
-
-  async function deleteRow(table,id) {
-    const {error} = await supabase.from(table).delete().eq("id",id);
-    if (error) setMessage(error.message);
-    else await loadData(household.id);
-  }
-
-  async function changeRole(member,role) {
-    if (membership?.role !== "admin" || member.user_id === session.user.id) return;
-    const {error} = await supabase.from("household_members").update({role}).eq("id",member.id);
-    if (error) setMessage(error.message); else loadMembers(household.id);
-  }
-
-  async function removeMember(member) {
-    if (membership?.role !== "admin" || member.user_id === session.user.id) return;
-    if (!confirm("Remove this member from the household?")) return;
-    const {error} = await supabase.from("household_members").delete().eq("id",member.id);
-    if (error) setMessage(error.message); else loadMembers(household.id);
-  }
-
-  if (loading) return <div className="auth-screen"><div className="auth-card">Loading HomeHub…</div></div>;
-
-  if (!session) return <div className="auth-screen"><form className="auth-card" onSubmit={signInOrUp}>
-    <div className="auth-logo"><Home size={25}/></div><h1>HomeHub</h1><p>Your household, connected.</p>
-    <div className="auth-tabs"><button type="button" className={authMode==="login"?"selected":""} onClick={()=>setAuthMode("login")}>Sign in</button><button type="button" className={authMode==="signup"?"selected":""} onClick={()=>setAuthMode("signup")}>Create account</button></div>
-    {authMode==="signup"&&<label>Your name<input value={name} onChange={e=>setName(e.target.value)} placeholder="Your name"/></label>}
-    <label>Email address<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>
-    <label>Password<input type="password" required minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label>
-    <button className="primary full" disabled={busy}>{busy?"Please wait…":authMode==="login"?"Sign in":"Create account"}</button>
-    {message&&<p className="feedback">{message}</p>}
-    <small className="fine-print">Your account is secured by Supabase authentication.</small>
-  </form></div>;
-
-  if (!household || !membership) return <div className="auth-screen"><div className="auth-card"><div className="auth-logo"><Home size={25}/></div><h1>Welcome to HomeHub</h1><p>Create your household to start sharing.</p><label>Household name<input value={householdDraft} onChange={e=>setHouseholdDraft(e.target.value)} placeholder="e.g. The Smith Family"/></label><button className="primary full" disabled={busy||!householdDraft.trim()} onClick={createHousehold}>{busy?"Creating…":"Create household"}</button><button className="link-button" onClick={()=>supabase.auth.signOut()}><LogOut size={15}/> Sign out</button>{message&&<p className="feedback">{message}</p>}</div></div>;
-
-  const items = page==="tasks" ? rows.tasks : page==="shopping" ? rows.shopping_items : page==="stock" ? rows.stock_items : [];
-  const pageTitle = nav.find(n=>n[0]===page)?.[1] || "Home";
-  const display = session.user.user_metadata?.display_name || session.user.email;
-  return <div className="shell">
-    <aside className="sidebar"><div className="brand"><div className="brandmark"><Home size={21}/></div><div><b>HomeHub</b><small>Connected household</small></div></div>
-      <div className="house-pill"><div className="house-avatar">⌂</div><div><b>{household.name}</b><small>{members.length} members</small></div></div>
-      <div className="nav-label">WORKSPACE</div>
-      {nav.map(([id,label,Icon])=><button key={id} onClick={()=>setPage(id)} className={"nav-item "+(page===id?"active":"")}><Icon size={18}/>{label}</button>)}
-      <div className="sidebar-bottom"><div className="role-card">{membership.role==="admin"?<ShieldCheck size={17}/>:<UserRound size={17}/>}<div><b>{membership.role==="admin"?"Household admin":"Household member"}</b><small>{display}</small></div></div><button className="signout" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div>
-    </aside>
-    <main className="main"><header className="topbar"><div className="mobile-brand"><Home size={19}/> HomeHub</div><div className="crumb">{household.name} <span>/</span> {pageTitle}</div><button className="icon-button" onClick={()=>loadHousehold()} title="Refresh"><RefreshCw size={17}/></button></header>
-      <div className="content">
-        <div className="page-head"><div><h1>{page==="home"?"Welcome home":pageTitle}</h1><p>Shared live with your household.</p></div></div>
-        {message&&<div className="feedback-banner">{message}<button onClick={()=>setMessage("")}>Dismiss</button></div>}
-        {page==="home"&&<div className="stat-grid">
-          <div className="stat-card"><div className="stat-icon mint"><CheckSquare/></div><div><span>Tasks to do</span><b>{rows.tasks.filter(x=>!x.is_done).length}</b></div></div>
-          <div className="stat-card"><div className="stat-icon peach"><Package/></div><div><span>Running low</span><b>{rows.stock_items.filter(x=>Number(x.quantity)<=Number(x.low_stock_at)).length}</b></div></div>
-          <div className="stat-card"><div className="stat-icon lav"><ShoppingBasket/></div><div><span>Shopping items</span><b>{rows.shopping_items.length}</b></div></div>
-          <div className="stat-card"><div className="stat-icon blue"><CalendarDays/></div><div><span>Meals planned</span><b>{rows.meals.length}</b></div></div>
-        </div>}
-        {["tasks","shopping","stock"].includes(page)&&<section className="panel"><div className="panel-head"><div><h2>{pageTitle}</h2><p>Changes sync to your household.</p></div></div><div className="add-row"><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder={page==="tasks"?"Add a task…":page==="shopping"?"Add shopping item…":"Add stock item…"}/><button className="primary" onClick={addItem}><Plus size={16}/> Add</button></div>
-          {items.map(item=><div className="shared-row" key={item.id}>
-            {page==="tasks"&&<button className={"task-check "+(item.is_done?"checked":"")} onClick={()=>updateRow("tasks",item.id,{is_done:!item.is_done})}>{item.is_done&&<Check size={14}/>}</button>}
-            {page==="shopping"&&<button className={"task-check "+(item.is_done?"checked":"")} onClick={()=>updateRow("shopping_items",item.id,{is_done:!item.is_done})}>{item.is_done&&<Check size={14}/>}</button>}
-            <span className={(item.is_done?"struck":"")}>{item.title||item.name}</span>
-            {page==="stock"&&<div className="qty"><button onClick={()=>updateRow("stock_items",item.id,{quantity:Math.max(0,Number(item.quantity)-1)})}>−</button><b>{item.quantity} {item.unit}</b><button onClick={()=>updateRow("stock_items",item.id,{quantity:Number(item.quantity)+1})}>+</button></div>}
-            {membership.role==="admin"&&<button className="icon-button" onClick={()=>deleteRow(page==="tasks"?"tasks":page==="shopping"?"shopping_items":"stock_items",item.id)} title="Delete"><Trash2 size={15}/></button>}
-          </div>)}
-          {!items.length&&<div className="empty">Nothing here yet. Add your first item.</div>}
-        </section>}
-        {page==="meals"&&<section className="panel"><h2>Meal planner</h2><p>Meal planning sync will be added to this view next.</p></section>}
-        {page==="family"&&<section className="panel"><div className="panel-head"><div><h2>Household members</h2><p>Only admins can change member roles or remove members.</p></div></div>
-          {members.map(m=><div className="shared-row member-row" key={m.id}><div className="member-avatar">{(m.display_name||"F").charAt(0).toUpperCase()}</div><div className="member-detail"><b>{m.display_name}</b><small>{m.user_id===session.user.id?"You":"Household account"}</small></div>{membership.role==="admin"&&m.user_id!==session.user.id?<><select value={m.role} onChange={e=>changeRole(m,e.target.value)}><option value="member">Normal user</option><option value="admin">Admin</option></select><button className="icon-button" onClick={()=>removeMember(m)}><Trash2 size={15}/></button></>:<span className="role-pill">{m.role}</span>}</div>)}
-          {membership.role==="admin"&&<div className="invite-note"><ShieldCheck size={17}/> Admin controls are active. Email invitations are the next setup step; we will add them using a secure server function.</div>}
-        </section>}
-      </div>
-    </main>
+  const pageTitle=nav.find(n=>n[0]===page)?.[1]||"Home";
+  const items=page==="tasks"?rows.tasks:page==="shopping"?rows.shopping_items:rows.stock_items;
+  return <div className="shell"><aside className="sidebar"><div className="brand"><div className="brandmark"><Home size={21}/></div><div><b>HomeHub</b><small>Connected household</small></div></div><div className="house-pill"><div className="house-avatar">⌂</div><div><b>{household.name}</b><small>{members.length} members</small></div></div><div className="nav-label">WORKSPACE</div>{nav.map(([id,label,Icon])=><button key={id} onClick={()=>{setPage(id);setDraft("");}} className={`nav-item ${page===id?"active":""}`}><Icon size={18}/>{label}</button>)}<div className="sidebar-bottom"><div className="role-card">{membership.role==="admin"?<ShieldCheck size={17}/>:<UserRound size={17}/>}<div><b>{membership.role==="admin"?"Household admin":"Household member"}</b><small>{display}</small></div></div><button className="signout" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div></aside>
+  <main className="main"><header className="topbar"><div className="mobile-brand"><Home size={19}/> HomeHub</div><div className="crumb">{household.name}<span>/</span>{pageTitle}</div><div className="top-actions"><button className="icon-button" title="Profile settings" onClick={()=>{setProfileDraft(display);setModal("profile");}}><UserRound size={17}/></button><button className="icon-button" title="Household settings" onClick={()=>{setHouseholdDraft(household.name);setModal("household");}}><Settings size={17}/></button><button className="icon-button" onClick={loadHousehold} title="Refresh"><RefreshCw size={17}/></button></div></header>
+  <div className="content"><div className="page-head"><div><h1>{page==="home"?"Welcome home":pageTitle}</h1><p>Shared live with your household.</p></div></div>{message&&<div className="feedback-banner">{message}<button onClick={()=>setMessage("")}>Dismiss</button></div>}
+  {page==="home"&&<><div className="stat-grid"><div className="stat-card"><div className="stat-icon mint"><CheckSquare/></div><div><span>Tasks to do</span><b>{tasksDue.length}</b></div></div><div className="stat-card"><div className="stat-icon peach"><Package/></div><div><span>Running low</span><b>{rows.stock_items.filter(x=>Number(x.quantity)<=Number(x.low_stock_at??1)).length}</b></div></div><div className="stat-card"><div className="stat-icon lav"><ShoppingBasket/></div><div><span>Shopping items</span><b>{rows.shopping_items.filter(x=>!x.is_done).length}</b></div></div><div className="stat-card"><div className="stat-icon blue"><CalendarDays/></div><div><span>Meals planned</span><b>{rows.meals.length}</b></div></div></div><section className="panel"><div className="panel-head"><div><h2>Upcoming tasks</h2><p>Your household's outstanding jobs.</p></div><button className="text-button" onClick={()=>setPage("tasks")}>View all</button></div>{tasksDue.slice(0,5).map(t=><div className="shared-row" key={t.id}><button className="task-check" onClick={()=>updateRow("tasks",t.id,{is_done:true})}/><span>{t.title}</span><button className="icon-button" onClick={()=>{setEditItem({table:"tasks",id:t.id,field:"title"});setEditText(t.title);}}><Pencil size={14}/></button></div>)}{!tasksDue.length&&<div className="empty">No outstanding tasks.</div>}</section></>}
+  {["tasks","shopping","stock"].includes(page)&&<section className="panel"><div className="panel-head"><div><h2>{pageTitle}</h2><p>Changes sync to your household.</p></div></div><div className="add-row"><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addItem()} placeholder={page==="tasks"?"Add a task…":page==="shopping"?"Add shopping item…":"Add stock item…"}/><button className="primary" onClick={addItem}><Plus size={16}/> Add</button></div>{items.map(item=><div className="shared-row" key={item.id}>{page!=="stock"&&<button className={`task-check ${item.is_done?"checked":""}`} onClick={()=>updateRow(page==="tasks"?"tasks":"shopping_items",item.id,{is_done:!item.is_done})}>{item.is_done&&<Check size={14}/>}</button>}<span className={item.is_done?"struck":""}>{item.title||item.name}</span>{page==="stock"&&<div className="qty"><button onClick={()=>updateRow("stock_items",item.id,{quantity:Math.max(0,Number(item.quantity)-1)})}>−</button><b>{item.quantity} {item.unit||"items"}</b><button onClick={()=>updateRow("stock_items",item.id,{quantity:Number(item.quantity)+1})}>+</button></div>}<button className="icon-button" title="Edit" onClick={()=>{setEditItem({table:page==="tasks"?"tasks":page==="shopping"?"shopping_items":"stock_items",id:item.id,field:page==="tasks"?"title":"name"});setEditText(item.title||item.name||"");}}><Pencil size={14}/></button><button className="icon-button" title="Delete" onClick={()=>deleteRow(page==="tasks"?"tasks":page==="shopping"?"shopping_items":"stock_items",item.id)}><Trash2 size={15}/></button></div>)}{!items.length&&<div className="empty">Nothing here yet. Add your first item.</div>}</section>}
+  {page==="meals"&&<><section className="panel"><div className="panel-head"><div><h2>{editingMeal?"Edit meal":"Plan a meal"}</h2><p>Choose a date and add the meal for that day.</p></div></div><form className="meal-form" onSubmit={saveMeal}><label>Date<input type="date" required value={mealDate} onChange={e=>setMealDate(e.target.value)}/></label><label>Meal<input required value={mealName} onChange={e=>setMealName(e.target.value)} placeholder="e.g. Chicken fajitas"/></label><label>Notes (optional)<input value={mealNotes} onChange={e=>setMealNotes(e.target.value)} placeholder="Ingredients or prep notes"/></label><button className="primary"><Save size={15}/>{editingMeal?"Save changes":"Add meal"}</button>{editingMeal&&<button type="button" className="outline" onClick={()=>{setEditingMeal(null);setMealName("");setMealNotes("");}}>Cancel</button>}</form></section><section className="panel meal-list"><div className="panel-head"><div><h2>Meal calendar</h2><p>{rows.meals.length} planned meals.</p></div></div>{rows.meals.map(m=><div className="shared-row" key={m.id}><div className="meal-date-chip">{prettyDate(m.meal_date)}</div><div className="meal-row-detail"><b>{m.meal_name||"Meal"}</b>{m.notes&&<small>{m.notes}</small>}</div><button className="icon-button" onClick={()=>editMeal(m)}><Pencil size={14}/></button><button className="icon-button" onClick={()=>deleteRow("meals",m.id)}><Trash2 size={15}/></button></div>)}{!rows.meals.length&&<div className="empty">No meals planned yet.</div>}</section></>}
+  {page==="family"&&<><section className="panel"><div className="panel-head"><div><h2>Household members</h2><p>Only admins can change member roles or remove members.</p></div></div>{members.map(m=><div className="shared-row member-row" key={m.id}><div className="member-avatar">{(m.display_name||"F").charAt(0).toUpperCase()}</div><div className="member-detail"><b>{m.display_name||"Household member"}</b><small>{m.user_id===session.user.id?"You":"Household account"}</small></div>{membership.role==="admin"&&m.user_id!==session.user.id?<><select value={m.role} onChange={e=>changeRole(m,e.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><button className="icon-button" onClick={()=>removeMember(m)}><Trash2 size={15}/></button></>:<span className="role-pill">{m.role}</span>}</div>)}</section>{membership.role==="admin"&&<><section className="panel invite-panel"><div className="panel-head"><div><h2>Invite family member</h2><p>Send a secure, one-use invitation link by email. Invitations expire after 7 days.</p></div><Mail size={19}/></div><form className="add-row" onSubmit={sendInvitation}><input type="email" required value={inviteEmail} onChange={e=>setInviteEmail(e.target.value)} placeholder="family.member@example.com"/><button className="primary" disabled={inviteBusy}><Mail size={15}/>{inviteBusy?"Sending…":"Send invitation"}</button></form><p className="settings-help">The invited person must accept the email invitation and create or sign in to their HomeHub account.</p></section><section className="panel"><div className="panel-head"><div><h2>Invitations</h2><p>{pendingInvites.length} pending invitations.</p></div></div>{invitations.map(inv=><div className="shared-row invite-row" key={inv.id}><div className="member-detail"><b>{inv.email}</b><small>Expires {prettyDate(inv.expires_at?.slice(0,10))}</small></div><span className={`role-pill ${inv.status!=="pending"?"muted-pill":""}`}>{inv.status}</span>{inv.status==="pending"&&<button className="icon-button" title="Revoke invitation" onClick={()=>revokeInvitation(inv)}><X size={15}/></button>}</div>)}{!invitations.length&&<div className="empty">No invitations yet.</div>}</section></>}</>}
+  </div></main>
+  {modal==="household"&&<div className="modal-backdrop" onClick={()=>setModal("")}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Household settings</h2><button className="icon-button" onClick={()=>setModal("")}><X size={17}/></button></div>{membership.role==="admin"?<><label>Household name</label><input value={householdDraft} onChange={e=>setHouseholdDraft(e.target.value)}/><button className="primary full" onClick={saveHousehold}>Save household name</button></>:<p className="settings-help">Only a household admin can change the household name.</p>}</div></div>}
+  {modal==="profile"&&<div className="modal-backdrop" onClick={()=>setModal("")}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Profile settings</h2><button className="icon-button" onClick={()=>setModal("")}><X size={17}/></button></div><label>Display name</label><input value={profileDraft} onChange={e=>setProfileDraft(e.target.value)}/><label>Email address</label><input value={session.user.email||""} disabled/><button className="primary full" onClick={saveProfile}>Save profile</button></div></div>}
+  {editItem&&<div className="modal-backdrop" onClick={()=>setEditItem(null)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Edit item</h2><button className="icon-button" onClick={()=>setEditItem(null)}><X size={17}/></button></div><label>Name</label><input value={editText} onChange={e=>setEditText(e.target.value)}/><button className="primary full" onClick={saveEdit}>Save changes</button></div></div>}
   </div>;
 }
